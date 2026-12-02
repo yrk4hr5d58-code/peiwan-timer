@@ -9,6 +9,7 @@
   var state;
   var currentView = 'timer';
   var timerScreen = 'picker';
+  var backfillMode = 'running';
   var billMode = 'day';
   var selectedDay = C.todayKey();
   var currentBill = null;
@@ -43,7 +44,11 @@
       'presetCancelEdit', 'presetFormHint', 'presetCount', 'presetList',
       'presetUndo', 'presetUndoText', 'presetUndoBtn',
       'backfillDialog', 'backfillForm', 'backfillGame', 'backfillRate', 'backfillStart',
-      'backfillError', 'backfillClose', 'backfillCancel',
+      'backfillTitle', 'backfillSub', 'backfillEndField', 'backfillEnd', 'backfillPreview',
+      'backfillCompletedFields', 'backfillCommission', 'backfillNote', 'backfillNoteText',
+      'backfillSubmitText', 'backfillError', 'backfillClose', 'backfillCancel',
+      'cancelOrderBtn', 'cancelOrderDialog', 'cancelOrderClose', 'cancelOrderKeep',
+      'cancelOrderConfirm', 'cancelOrderGame', 'cancelOrderTime', 'cancelOrderSub',
       'timerDisplay', 'minuteFill', 'liveAmount', 'liveRate',
       'startBtn', 'pauseBtn', 'pauseBtnText', 'endBtn', 'metaStart', 'metaPause', 'metaRate',
       'view-timer', 'view-bills', 'prevPeriod', 'nextPeriod', 'dateBtn', 'dateLabel', 'datePicker',
@@ -378,6 +383,7 @@
     el.startBtn.hidden = !!active;
     el.pauseBtn.hidden = !active;
     el.endBtn.hidden = !active;
+    el.cancelOrderBtn.hidden = !active;
     el.pauseBtnText.textContent = running ? '暂停' : '继续计时';
     el.pauseBtn.querySelector('use').setAttribute('href', running ? '#i-pause' : '#i-play');
     el.pauseBtn.title = running ? '暂停，暂停时间不计费' : '继续计时';
@@ -520,7 +526,7 @@
 
   function clearBackfillErrors() {
     el.backfillError.textContent = '';
-    [el.backfillGame, el.backfillRate, el.backfillStart].forEach(function (input) {
+    [el.backfillGame, el.backfillRate, el.backfillStart, el.backfillEnd, el.backfillCommission].forEach(function (input) {
       var shell = input.closest('.input-shell');
       if (shell) shell.classList.remove('is-invalid');
     });
@@ -535,12 +541,69 @@
     }
   }
 
-  function openBackfillDialog() {
-    if (state.active) {
-      showToast('当前已有进行中订单，请先结算', { tone: 'warn' });
+  function setBackfillMode(mode) {
+    backfillMode = mode === 'completed' ? 'completed' : 'running';
+    var completed = backfillMode === 'completed';
+    el.backfillTitle.textContent = completed ? '补录已完成订单' : '补录进行中订单';
+    el.backfillSub.textContent = completed
+      ? '补一段已经结束的订单，会直接记入开始时间当天的账单。'
+      : '忘记开单时用。填好开始时间，会从那个时间开始补算并继续计时。';
+    el.backfillSubmitText.textContent = completed ? '保存订单' : '开始计时';
+    el.backfillEndField.hidden = !completed;
+    el.backfillCompletedFields.hidden = !completed;
+    el.backfillPreview.hidden = !completed;
+    el.backfillNoteText.textContent = completed
+      ? '保存后会直接进入账单，不会开始计时。'
+      : '补录后会立刻按开始时间计算有效时长；结束结算时还可以手动修改时长。';
+    Array.prototype.forEach.call(document.querySelectorAll('[data-backfill-mode]'), function (button) {
+      var active = button.getAttribute('data-backfill-mode') === backfillMode;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    clearBackfillErrors();
+    if (completed) {
+      var now = new Date();
+      if (!el.backfillEnd.value) el.backfillEnd.value = localDateTimeValue(now);
+      el.backfillEnd.max = localDateTimeValue(now);
+      updateBackfillPreview();
+    } else {
+      el.backfillPreview.textContent = '';
+    }
+  }
+
+  function updateBackfillPreview() {
+    if (backfillMode !== 'completed') return;
+    var startDate = el.backfillStart.value ? new Date(el.backfillStart.value) : null;
+    var endDate = el.backfillEnd.value ? new Date(el.backfillEnd.value) : null;
+    var startMs = startDate && !isNaN(startDate.getTime()) ? startDate.getTime() : NaN;
+    var endMs = endDate && !isNaN(endDate.getTime()) ? endDate.getTime() : NaN;
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+      el.backfillPreview.textContent = '结束时间需要晚于开始时间';
       return;
     }
-    clearBackfillErrors();
+    var minutes = Math.floor((endMs - startMs) / C.MINUTE_MS);
+    if (minutes < 1) {
+      el.backfillPreview.textContent = '有效时长至少 1 分钟';
+      return;
+    }
+    var rate = Number(el.backfillRate.value);
+    var commission = Number(el.backfillCommission.value);
+    if (!Number.isFinite(commission)) commission = 0;
+    commission = Math.max(0, Math.min(100, commission));
+    var gross = C.calcAmount(minutes, rate);
+    var commissionAmount = C.round2(gross * commission / 100);
+    var net = C.round2(gross - commissionAmount);
+    el.backfillPreview.textContent = '有效时长 ' + C.formatMinutesHuman(minutes) +
+      ' · 原价 ¥' + C.formatMoneyPlain(gross) +
+      ' · 抽成 ' + C.formatRate(commission) + '%' +
+      ' · 实收 ¥' + C.formatMoneyPlain(net);
+  }
+
+  function openBackfillDialog() {
+    if (state.active) {
+      showToast('当前已有进行中订单，请先结束并结算', { tone: 'warn' });
+      return;
+    }
     var game = C.cleanText(el.gameInput.value, 40);
     var rate = parseFloat(el.rateInput.value);
     if (!game && (state.games || []).length) {
@@ -552,6 +615,11 @@
     var now = new Date();
     el.backfillStart.value = localDateTimeValue(now);
     el.backfillStart.max = localDateTimeValue(now);
+    el.backfillEnd.value = localDateTimeValue(now);
+    el.backfillEnd.max = localDateTimeValue(now);
+    el.backfillCommission.value = '0';
+    el.backfillNote.value = '';
+    setBackfillMode('running');
     openDialog(el.backfillDialog);
     window.setTimeout(function () {
       el.backfillGame.focus();
@@ -589,10 +657,69 @@
     }
 
     var now = Date.now();
+    var roundedRate = C.round2(rate);
+
+    if (backfillMode === 'completed') {
+      var endDate = el.backfillEnd.value ? new Date(el.backfillEnd.value) : null;
+      var endMs = endDate && !isNaN(endDate.getTime()) ? endDate.getTime() : NaN;
+      if (!Number.isFinite(endMs)) {
+        backfillError('请选择结束时间', el.backfillEnd);
+        return;
+      }
+      if (endMs > Date.now()) {
+        backfillError('结束时间不能晚于现在', el.backfillEnd);
+        return;
+      }
+      if (endMs <= startMs) {
+        backfillError('结束时间需要晚于开始时间', el.backfillEnd);
+        return;
+      }
+      var minutes = Math.floor((endMs - startMs) / C.MINUTE_MS);
+      if (minutes < 1) {
+        backfillError('有效时长至少 1 分钟', el.backfillEnd);
+        return;
+      }
+      var commission = Number(el.backfillCommission.value);
+      if (!Number.isFinite(commission) || commission < 0 || commission > 100) {
+        backfillError('抽成比例需在 0–100% 之间', el.backfillCommission);
+        return;
+      }
+      var order = {
+        id: C.uid('order'),
+        game: game,
+        rate: roundedRate,
+        minutes: minutes,
+        commission: C.round2(commission),
+        note: C.cleanText(el.backfillNote.value, 300),
+        startedAt: startMs,
+        endedAt: endMs,
+        createdAt: now
+      };
+      state.orders.push(order);
+      C.upsertGamePreset(state, game, roundedRate, now);
+      var day = C.dayKey(startMs);
+      var invalidated = !!state.settledDays[day];
+      if (invalidated) delete state.settledDays[day];
+      persist();
+      closeDialog(el.backfillDialog);
+      renderAll();
+      showToast('已补录完成订单 · 实收 ' + C.formatMoney(C.orderAmount(order)), {
+        tone: 'success',
+        duration: 5200,
+        actionLabel: '查看账单',
+        onAction: function () {
+          selectedDay = day;
+          billMode = 'day';
+          switchView('bills');
+        }
+      });
+      return;
+    }
+
     state.active = {
       id: C.uid('active'),
       game: game,
-      rate: C.round2(rate),
+      rate: roundedRate,
       note: '',
       startedAt: startMs,
       accumulatedMs: 0,
@@ -601,9 +728,9 @@
       pausedSince: 0,
       createdAt: now
     };
-    C.upsertGamePreset(state, game, C.round2(rate), now);
+    C.upsertGamePreset(state, game, roundedRate, now);
     el.gameInput.value = game;
-    el.rateInput.value = C.formatRate(C.round2(rate));
+    el.rateInput.value = C.formatRate(roundedRate);
     el.noteInput.value = '';
     timerScreen = 'session';
     persist();
@@ -614,6 +741,29 @@
       tone: 'success',
       duration: 3200
     });
+  }
+
+  function openCancelOrderDialog() {
+    var active = state.active;
+    if (!active) return;
+    var minutes = C.elapsedMinutes(C.activeElapsed(active, Date.now()));
+    el.cancelOrderGame.textContent = active.game || '未命名游戏';
+    el.cancelOrderTime.textContent = '已计 ' + C.formatTimer(minutes) + ' · 取消后不会生成账单';
+    el.cancelOrderSub.textContent = '取消后「' + (active.game || '本单') + '」不会生成账单，已计时的时间会丢弃。';
+    openDialog(el.cancelOrderDialog);
+  }
+
+  function confirmCancelOrder() {
+    if (!state.active) {
+      closeDialog(el.cancelOrderDialog);
+      return;
+    }
+    state.active = null;
+    timerScreen = 'picker';
+    closeDialog(el.cancelOrderDialog);
+    persist();
+    renderAll();
+    showToast('已取消接单，未生成账单', { tone: 'warn', duration: 3200 });
   }
 
   function renderPresetList() {
@@ -2068,6 +2218,15 @@
     });
     el.endCommission.addEventListener('input', updateEndPreview);
 
+    // 取消接单
+    el.cancelOrderBtn.addEventListener('click', openCancelOrderDialog);
+    el.cancelOrderClose.addEventListener('click', function () { closeDialog(el.cancelOrderDialog); });
+    el.cancelOrderKeep.addEventListener('click', function () { closeDialog(el.cancelOrderDialog); });
+    el.cancelOrderConfirm.addEventListener('click', confirmCancelOrder);
+    el.cancelOrderDialog.addEventListener('click', function (event) {
+      if (event.target === el.cancelOrderDialog) closeDialog(el.cancelOrderDialog);
+    });
+
     // 关闭程序确认
     el.closeDialogX.addEventListener('click', cancelClosePrompt);
     el.closeCancel.addEventListener('click', cancelClosePrompt);
@@ -2151,6 +2310,14 @@
     el.backfillCancel.addEventListener('click', function () { closeDialog(el.backfillDialog); });
     el.backfillDialog.addEventListener('click', function (event) {
       if (event.target === el.backfillDialog) closeDialog(el.backfillDialog);
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-backfill-mode]'), function (button) {
+      button.addEventListener('click', function () {
+        setBackfillMode(button.getAttribute('data-backfill-mode'));
+      });
+    });
+    [el.backfillStart, el.backfillEnd, el.backfillRate, el.backfillCommission].forEach(function (input) {
+      input.addEventListener('input', updateBackfillPreview);
     });
     el.backfillForm.addEventListener('submit', submitBackfill);
     el.backfillDialog.addEventListener('close', clearBackfillErrors);
